@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Big files (share through GitHub Releases)
+models/*
+!models/__init__.py
+!models/manifest.json
+build/
+agents_output/
+
+# Personal data
+memory/*
+!memory/__init__.py
+logs/*
+!logs/.keep
+
+# Copyrighted media: keep local only
+images/
+*.mp3
+voice/sfx/**/*.wav
+
+# Icons generated from images/
+ui/assets/
+release/*.ico
