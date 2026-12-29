@@ -1,0 +1,26 @@
+# Phase 1 needs nothing beyond the Python 3.11+ standard library (the HUD uses stdlib tkinter).
+# Everything below is OPTIONAL and imported lazily - only when its feature is used.
+
+# --- Phase 2: universal apps / browsers / UI automation
+pyautogui>=0.9.54                 # keyboard shortcuts, coordinate clicks, screenshots (pulls Pillow)
+pywinauto>=0.6.8                  # UI Automation (uia backend): find/click any control, password-field check
+pycaw>=20240210                   # exact volume level & mute (otherwise media-key fallback)
+comtypes>=1.2                     # required by pycaw / pywinauto
+screen-brightness-control>=0.22   # laptop/monitor brightness 0-100
+
+# --- Phase 3: offline voice
+sounddevice>=0.4.6                # microphone capture (PortAudio); mic opened only while listening
+faster-whisper>=1.0               # local speech-to-text (CTranslate2, CPU int8). Model goes in models/
+pyttsx3>=2.90                     # offline text-to-speech via Windows SAPI5 voices
+
+# --- Phase 4: full-screen agent effects (ui/effects.py) + one-time asset prep (ui/prep_assets.py)
+Pillow>=10.1                      # already installed (pyautogui pulls it); effects are skipped without it
+numpy>=1.24                       # ONLY for `python -m ui.prep_assets` (one-time); never loaded at runtime
+
+# --- Phase 3 extras (only if you want them)
+vosk>=0.3.45                      # always listening ("Jarvis, ..."); push-to-talk needs nothing extra
+# piper-tts>=1.2                  # natural offline voices (per-agent + Hindi hi_IN); .onnx(+.json) in models/piper/
+
+# --- Phase 5 (optional): Hindi-friendly fallback model for commands the rules don't understand
+# llama-cpp-python>=0.2.90        # CPU build; model file models/qwen2.5-1.5b-instruct-q4_k_m.gguf
+# Catchphrase clips + Avengers theme need NO package (stdlib winmm player, voice/wavplay.py).
