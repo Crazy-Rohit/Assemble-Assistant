@@ -128,7 +128,7 @@ class Orchestrator:
             return [Result(True, msg)]
 
         results = []
-        for clause in _CLAUSE_SPLIT.split(text):
+        for clause in router.split_clauses(text, _CLAUSE_SPLIT, self.ctx.cfg.get("wake_word")):
             if clause.strip():
                 self._clause = clause.strip()
                 d = router.route(clause, self.ctx.cfg.get("wake_word"))

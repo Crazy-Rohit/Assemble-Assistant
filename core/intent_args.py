@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 
 from . import browsers
+from .roster import ROSTER
 from .text import norm
 
 _NUM = re.compile(r"\b(\d{1,3})\s*(%|percent|pratishat)?")
@@ -207,16 +208,99 @@ _GENERIC_TARGET = {"chat", "box", "field", "window", "app", "input", "textbox", 
                    "ke", "ki", "me", "mein", "andar", "message", "email", "mail"}
 
 
+# ---- 'write meeting at 5 pm in notepad' - spoken commands have no quotes and no ':'
+_TEXT_APP = (r"(?:note ?pad(?:\+\+| plus plus)?|ms word|microsoft word|word ?pad|word|excel|power ?point|one ?note|outlook|"
+             r"gmail|whats ?app|telegram|teams|slack|discord|vs ?code|visual studio code|cursor|chrome|edge|firefox|brave|"
+             r"sticky notes|notion|obsidian|chat ?gpt|claude|gemini)")
+_APP_TAIL = r"(?:\s+(?:chat|window|app|document|file|page|box))?"
+_ME = r"(?:me|mein|main|pe|par)"
+_WRITE_END = r"(?:likho|likh (?:do|de|dena|dijiye)|likhna|likhdo|(?:type|write) (?:karo|kar do|kardo|kar de|karna|kar dena))"
+_WRITE = rf"(?:{_WRITE_END}|type|write(?: down)?)"
+_NAMES = "|".join(re.escape(a) for k, v in ROSTER.items() for a in {k.replace("_", " "), norm(v.name), *v.aliases})
+_LEAD = re.compile(rf"^(?:(?:hey|ok|okay|please|avengers?|{_NAMES}|can you|could you|zara|jara)\b[\s,]*)+", re.I)
+_VERB_LAST = re.compile(rf"^(?P<body>.+?)[\s,]+{_WRITE_END}$", re.I)
+_VERB_FIRST = re.compile(rf"^(?P<pre>.*?)\b{_WRITE}\b[\s,]+(?P<body>.+)$", re.I)
+_PRE_APP = re.compile(rf"^(?:(?:open|in|on)\s+(?:the\s+|my\s+)?(?P<a>{_TEXT_APP}){_APP_TAIL}"
+                      rf"|(?P<b>{_TEXT_APP}){_APP_TAIL}\s+(?:{_ME}|kholo|khol kar|khol ke))(?:\s+(?:and|aur))?[\s,]*$", re.I)
+_APP_FIRST = re.compile(rf"^(?:(?:in|into|on)\s+(?:the\s+|my\s+|a new\s+)?(?P<a>{_TEXT_APP}){_APP_TAIL}"
+                        rf"|(?P<b>{_TEXT_APP}){_APP_TAIL}\s+{_ME})[\s,]+(?P<body>.+)$", re.I)
+_APP_LAST = re.compile(rf"^(?P<body>.+?)[\s,]+(?:(?:in|into|on)\s+(?:the\s+|my\s+|a new\s+)?(?P<a>{_TEXT_APP}){_APP_TAIL}"
+                       rf"|(?P<b>{_TEXT_APP}){_APP_TAIL}\s+{_ME})$", re.I)
+# '... in notepad yaar?' - small talk after the app or the verb is not part of the text
+_SMALL_TALK = re.compile(rf"(\b(?:in|into|on)\s+{_TEXT_APP}|\b{_WRITE_END})[\s,]+(?:yaar|na|jaldi|bhai)[?!]*$", re.I)
+_SOME_FIELD = re.compile(r"\b(?:in|into|inside|on)\s+(?:the\s+|my\s+)?(?:\w+\s+){0,3}(?:box|field|bar|cell|textbox)$", re.I)
+_SOME_PLACE = re.compile(rf"\b(?:in|into|inside|on)\s+(?:\w+\s+){{0,2}}(\w+)$|^\w+\s+(?:me|mein)\b", re.I)
+_WHEN = {"monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "morning", "afternoon", "evening",
+         "night", "week", "weekend", "month", "minutes", "hours", "days", "time"}
+# a description of the text, not the text itself: 'write an email to my boss', 'type something in word', 'write in notepad'
+_NOT_THE_TEXT = re.compile(rf"^(?:(?:a|an|the|my|ek|some|new)\s+)*(?:e-?mails?|mails?|messages?|letters?|notes?|replies|reply|"
+                           rf"essays?|poems?|stor(?:y|ies)|code|text|something|anything|kuch|this|that|it|ye|yeh|isko|usko)\b"
+                           rf"|^(?:(?:in|into|on)\s+)?{_TEXT_APP}(?:\s+{_ME})?$", re.I)
+
+
+_COLON = re.compile(r"(?<!\d):(?![\\/])|:(?![\d\\/])")          # not the ':' of 5:30, C:\ or https://
+
+
+def _spoken_draft(raw: str) -> tuple[str, str | None] | None:
+    """(text, app or None) of a typing command without quotes. None = not clear enough, so Thor asks as before."""
+    s = _LEAD.sub("", " ".join(raw.split()).rstrip(" .,"))
+    s = re.sub(r"[\s,]+please[?!]*$", "", s, flags=re.I)
+    s = _SMALL_TALK.sub(r"\1", s)
+    app, m = None, _VERB_LAST.match(s)
+    if not m:
+        m = _VERB_FIRST.match(s)
+        if not m:
+            return None
+        if m["pre"].strip(" ,"):
+            p = _PRE_APP.match(m["pre"].strip())
+            if not p:
+                return None
+            app = p["a"] or p["b"]
+    body = m["body"]
+    if not app:
+        m = _APP_FIRST.match(body) or _APP_LAST.match(body)
+        if m:
+            app, body = m["a"] or m["b"], m["body"]
+    if not app:
+        place = _SOME_PLACE.search(body)                    # 'in <something we do not know>': an app, or the text?
+        if place and (place[1] or "").lower() not in _WHEN:
+            return None
+    if re.search(r"^(?:mat|nahi|nahin|nhi|na)\b|\b(?:mat|nahi|nahin|nhi|na|aur|and)$", body, re.I):
+        return None                                         # 'notepad me kuch mat likho', '<do this> aur notepad me likho'
+    said = re.sub(r"^(?:(?:a |the )?(?:note|message|text) (?:saying|that says)|saying|ki|that)\s+", "", body, flags=re.I)
+    if said == body and _NOT_THE_TEXT.match(body) or _SOME_FIELD.search(body):
+        return None
+    return said.strip(" ,"), app.lower() if app else None
+
+
+def dictation(raw: str) -> tuple[str, str] | None:
+    """('spoken', text) / ('marked', the command without its quoted or ':' text) when the words are clearly something to
+    TYPE, so 'write shutdown the pc in notepad' is never taken as a shutdown. None = not clearly dictation."""
+    colon = _COLON.search(raw)
+    if re.search(r'["“].+?["”]', raw):
+        return "marked", re.sub(r'["“].+?["”]', " ", raw)
+    if colon:
+        return "marked", raw[:colon.start()]
+    got = _spoken_draft(raw)
+    if not got or (got[1] is None and re.search(r"\b(?:and|aur)\b", got[0], re.I)):
+        return None                                         # 'write hello in notepad and shutdown the pc' = two wishes
+    return "spoken", got[0]
+
+
 def parse_draft(raw: str) -> dict:
-    """text = first quoted string (or after ':'), field = second quoted string, target = app words after in/into."""
+    """text = first quoted string (or after ':', or the plain spoken words), field = second quoted string,
+    target = app words after in/into."""
     quoted = [q for q in re.findall(r'["“](.+?)["”]', raw)] or \
              re.findall(r"(?<!\w)'(.+?)'(?!\w)", raw)
     text = quoted[0] if quoted else None
     field = quoted[1] if len(quoted) > 1 else None
     rest = re.sub(r'["“].+?["”]', " ", raw)
-    if text is None and ":" in raw:
-        pre, text = raw.split(":", 1)
-        rest, text = pre, text.strip()
+    colon = _COLON.search(raw)
+    if text is None and colon:
+        rest, text = raw[:colon.start()], raw[colon.end():].strip()
+    send_keys = ("ctrl", "enter") if re.search(r"\b(email|mail|outlook)\b", norm(raw)) else ("enter",)
+    if text is None and (spoken := _spoken_draft(raw)):
+        return {"text": spoken[0], "target": spoken[1], "field": None, "send_keys": send_keys}
     n = norm(rest)
     target = None
     # the LAST "in/into ..." names the app: 'type "x" in the "Search" box in notepad' -> notepad
@@ -225,7 +309,6 @@ def parse_draft(raw: str) -> dict:
         words = [w for w in m.group(1).split() if w not in _GENERIC_TARGET and
                  w not in ("type", "write", "likho", "likh", "draft", "compose", "paste", "in", "into")]
         target = " ".join(words) or None
-    send_keys = ("ctrl", "enter") if re.search(r"\b(email|mail|outlook)\b", norm(raw)) else ("enter",)
     return {"text": text, "target": target, "field": field, "send_keys": send_keys}
 
 

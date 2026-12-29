@@ -126,6 +126,25 @@ def extract_paths(raw: str) -> list[str]:
     return [p.strip() for p in paths]
 
 
+def _is_dictation(raw: str, wake_word: str | None) -> bool:
+    got = ia.dictation(raw)
+    if not got:
+        return False
+    kind, rest = got                           # quotes / ':' -> the command around the text must itself be a typing one
+    return kind == "spoken" or _route(rest, wake_word).action == "ui.type_draft"
+
+
+def split_clauses(raw: str, splitter: re.Pattern, wake_word: str | None = None) -> list[str]:
+    """'open notepad then ...' -> its commands. A 'then' inside text to be typed into a named app does not split."""
+    parts = [p for p in splitter.split(raw) if p.strip()]
+    if len(parts) > 1:
+        whole, first, second = (_route(p, wake_word) for p in (raw, parts[0], parts[1]))
+        if whole.reason == "dictation" and whole.args.get("target") and second.action != "ui.type_draft" and \
+                not (first.args.get("text") and first.args.get("target")):
+            return [raw]
+    return parts
+
+
 def _route(raw: str, wake_word: str | None = None) -> Decision:
     if _ASSEMBLE.match(norm(raw)):
         return Decision("avengers", "core.assemble", "assemble phrase")
@@ -133,6 +152,11 @@ def _route(raw: str, wake_word: str | None = None) -> Decision:
     hint, text = split_vocative(n)
     if not text:
         return Decision(hint or "avengers", "core.wake", "name only", explicit_agent=hint)
+
+    if _is_dictation(raw, wake_word):          # first of all rules: words to be typed are never obeyed as a command
+        other = hint and hint != "thor"
+        return Decision("thor", "ui.type_draft", "dictation", ia.parse_draft(raw),
+                        f"{ROSTER[hint].name} doesn't handle that; routing to {ROSTER['thor'].name}." if other else "", hint)
 
     if hint in (None, "jarvis"):                                       # "terminal me ipconfig chalao", "mera ip address"
         bare = re.sub(r"^\W*(?:(?:hey|ok|okay)\W+)?(?:avengers?\W+)?(?:jarvish?\b|friday\b|j\.a\.r\.v\.i\.s\.?)?[\s,:]*", "", raw,

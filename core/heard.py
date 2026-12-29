@@ -18,6 +18,9 @@ _FIX = [(re.compile(p, re.I), to) for p, to in (
     (r"^switch to (?:hending|vimdi|hindy|hindi)$", "switch to hindi"),
     (r"^(?:indie|indi|hindi) me (?:back|bak) karo$", "hindi me baat karo"),
     (r"^avenger'?s? assembled?$", "avengers assemble"),
+    # 'write ... in notepad' is often heard as 'Right-...'; only with a text app at the end, never 'right click ...'
+    (r"^((?:avengers?|thor)[\s,]+)?right\b(?!\W*(?:click|side|half|arrow|now)\b)[\s,\-]+"
+     r"(?=\S.*\b(?:in|into) (?:the |my )?(?:notepad|word|excel|powerpoint|outlook|onenote)$)", r"\1write "),
 )]
 
 
