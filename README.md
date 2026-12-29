@@ -3,7 +3,11 @@
 A safety-first, offline Windows voice assistant for Hinglish and English, with a fine-tuning pipeline you can run yourself.
 
 > Unofficial fan project. Not affiliated with, or endorsed by, Marvel or Disney.
-> No Marvel images, icons or music are included. Without icons the app shows simple placeholder shapes.
+> The app comes without Marvel images, icons or music and shows simple placeholder shapes. The character art in the demo video belongs to its owners and is not covered by the MIT license.
+
+[![Demo: agents answering spoken commands](docs/demo.webp)](docs/demo.mp4)
+
+This preview is silent. Click it to [watch the 45-second demo with voices](docs/demo.mp4). It is an animation with sample data, not a screen recording.
 
 ## What it does
 
