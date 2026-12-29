@@ -1,0 +1,50 @@
+{
+ "models": {
+  "faster-whisper-tiny": {
+   "kind": "stt",
+   "bytes": 78207733,
+   "sha256": "dcb76c6586fc06cbdac6dd21f14cfd129cc4cdd9dce19bf4ffa62e59cbe6e6d1",
+   "added": "2026-12-25T00:15:04",
+   "source": "found in models/"
+  },
+  "qwen2.5-0.5b-instruct-q4_k_m.gguf": {
+   "kind": "llm",
+   "bytes": 491400032,
+   "sha256": "74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db",
+   "prompt": "full",
+   "added": "2026-12-25T00:18:21",
+   "source": "models\\qwen2.5-0.5b-instruct-q4_k_m.gguf"
+  },
+  "avengers-qwen0.5b-v1-q4_k_m.gguf": {
+   "kind": "llm",
+   "bytes": 397813184,
+   "sha256": "9c849f5653ceab729af3467b0953d74f5c5dea28cd9abb451885f6003ed04bdb",
+   "prompt": "short",
+   "added": "2026-12-25T19:40:01",
+   "source": "Colab_Files\\avengers-qwen0.5b-v1-q4_k_m.gguf"
+  },
+  "faster-whisper-base": {
+   "kind": "stt",
+   "bytes": 147884932,
+   "sha256": "d01c3014881c9c6f3133c182f3d2887eb6ca1c789a7538c5c007196857a0a6a9",
+   "added": "2026-12-26T13:07:32",
+   "source": "found in models/"
+  },
+  "avengers-qwen0.5b-v2-q4_k_m.gguf": {
+   "kind": "llm",
+   "bytes": 397813184,
+   "sha256": "d1181413e687e1ad425d2e5f225c947a050fa87bc35417b1a8d3f103d9c4f102",
+   "prompt": "line",
+   "added": "2026-12-28T09:35:09",
+   "source": "agents_output\\avengers-qwen0.5b-v2-q4_k_m.gguf"
+  },
+  "avengers-qwen3-0.6b-v2-q4_k_m.gguf": {
+   "kind": "llm",
+   "bytes": 396710464,
+   "sha256": "2502d6d670a1c2a3b1e4473c0f2f5fbcf399f4b75ea39698ab11e1096203b76e",
+   "prompt": "line",
+   "added": "2026-12-28T09:35:15",
+   "source": "agents_output\\avengers-qwen3-0.6b-v2-q4_k_m.gguf"
+  }
+ }
+}
