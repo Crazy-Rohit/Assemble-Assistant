@@ -1,4 +1,4 @@
-# AvengersAgents
+# Assemble-Assistant
 
 A safety-first, offline Windows voice assistant for Hinglish and English, with a fine-tuning pipeline you can run yourself.
 
@@ -33,8 +33,8 @@ Type or say a command. It is routed to one of 10 agents, checked against the saf
 Needs Windows and Python 3.11 or newer.
 
 ```
-git clone https://github.com/<your-username>/AvengersAgents.git
-cd AvengersAgents
+git clone https://github.com/Crazy-Rohit/Assemble-Assistant.git
+cd Assemble-Assistant
 pip install -r requirements.txt
 python main.py onboard
 python main.py repl
