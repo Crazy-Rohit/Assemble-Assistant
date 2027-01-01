@@ -4,7 +4,8 @@ Thread model: tkinter lives on the main thread. Every public method below is thr
 closure that the Tk thread applies on its next pump (every 100 ms). Blocking calls (confirm/ask) wait on an
 Event, and the Kill switch resolves them instantly from any thread.
 Look: only the logo, wherever you drop it. A click pops its options out as bubbles round it; text and typing get one
-speech bubble beside it (pictures: ui/bubbles.py). There is no panel.
+speech bubble beside it (pictures: ui/bubbles.py). An answer to read (Jarvis, Doctor Strange) opens as one glass card next to the logo
+(pictures: ui/card.py).
 Idle cost: one 100 ms timer; the pulse runs only while listening / working / a question is open.
 """
 from __future__ import annotations
@@ -23,6 +24,7 @@ PANEL, TEXT, DIM = "#0E1116", "#ECEFF1", "#90A4AE"
 LOGO = 64                  # logical px; files from ui/prep_assets.py: <agent>_<px>.png for 100/125/150 % DPI
 LW = LH = 88               # logo window (logical); everything around the logo is transparent + click-through
 LOGO_LINGER_MS = 6000      # an agent's logo stays this long after the result, then the Avengers logo is back
+INFO_SEC = 20             # an answer card closes by itself after this; not while the mouse is on it or it is pinned
 OPTIONS_SEC = 8            # untouched option bubbles go back in after this
 FONT = "Segoe UI"
 CARD_SEC = 45              # no answer within this many seconds = NO
@@ -59,10 +61,10 @@ def _real_display():
 
 class HudApp:
     def __init__(self, on_stop=None, on_mic=None, on_command=None, on_send=None, on_discard=None, on_exit=None,
-                 on_meeting=None, hotkey: str = "ctrl+shift+a", display_factory=None, model: HudModel | None = None, alpha: float = 0.94, pos_path: Path | None = None):
+                 on_meeting=None, on_card=None, hotkey: str = "ctrl+shift+a", display_factory=None, model: HudModel | None = None, alpha: float = 0.94, pos_path: Path | None = None):
         self.m = model or HudModel()
         self.cb = dict(stop=on_stop, mic=on_mic, command=on_command, send=on_send, discard=on_discard, exit=on_exit,
-                       meeting=on_meeting)
+                       meeting=on_meeting, card=on_card)
         self.hotkey = "+".join(p.capitalize() for p in hotkey.split("+"))
         self.q: queue.Queue = queue.Queue()
         self._box = None
@@ -99,12 +101,15 @@ class HudApp:
         saved = load_pos(self.pos_path, self._sw, self._sh) if self.pos_path else None
         if saved:                                          # wherever you last dropped it
             self._right, self._top = saved
-        self._drag = None
+        self._drag = self._drag_card = None
         self._card = None                  # the open YES / NO question
         self._display_factory = display_factory or _real_display
         self._icons: dict = {}
         self._bub = None                   # open bubbles: {"kind": options | draft | info | type | ask | caption, ...}
         self._shown: list = []             # every set of bubbles still on screen (also the one going back in)
+        self._panel = None                 # the open answer card (ui/card.py)
+        self._panels: list = []            # every card still on screen (also the one fading away)
+        self._parked: list = []            # reminders another card had to cover: they come back after it
         self._idle = True                  # nobody is active: the Avengers logo
         self._arrived = True               # False while an effect's logo is still flying here
         self._reveal_job = None
@@ -158,6 +163,21 @@ class HudApp:
     def tell(self, text):
         """An answer to read (nothing is spoken during a call; Jarvis's lists)."""
         self._post(lambda: (self._caption(text, 9 + 2 * text.count("\n"), 420), self._render()))
+
+    def card(self, card):
+        """An answer as a glass card (ui/card.py says what is in it); None closes a card that is still searching."""
+        def apply():
+            if card is None:
+                if self._panel and (self._panel["art"].card.get("busy") or self._panel["art"].card.get("ask")):
+                    self._close_panel()
+                return
+            try:
+                self._open_panel(card)
+            except Exception as e:                         # no layered windows: the short answer is still readable
+                print(f"[HUD] card could not be shown ({e})")
+                self._caption("\n".join([t for t in (card.get("headline") or card["title"], card.get("sub")) if t] +
+                                        [f"{r['name']}  {r.get('value', '')}" for r in (card.get("rows") or [])[:5]]), 12, 420)
+        self._post(apply)
 
     def meeting(self, app, listening):
         def apply():
@@ -319,6 +339,9 @@ class HudApp:
         N / Esc = NO; Y works only for harmless questions, and keys are ignored for the first moment so that
         half-typed text elsewhere can never answer it."""
         self._close_card(fast=True)
+        if self._panel and self._panel["art"].card.get("remind"):
+            self._parked.append(self._panel["art"].card)
+        self._close_panel()                                # a YES / NO question has the screen for itself
         from .molecule import MoleculeAsk
         from .effects import Stage
         md, m = self.m.modal, self.m
@@ -621,6 +644,175 @@ class HudApp:
             b["stage"].dispose()
             b["display"].close()
 
+    # ================================================================== the answer card
+    def _open_panel(self, card):
+        from .card import Card
+        from .effects import Stage
+        old = self._panel
+        if old and card.get("busy") and old["art"].card.get("busy") and old["art"].card["title"] == card["title"]:
+            old["art"].update(card)                        # still looking: only the words change
+            old["stage"].flush()
+            return
+        gone = set(card.get("settles") or (card.get("data") if card.get("remind") else None) or ())
+        self._parked = [c for c in self._parked if not set(c["data"]) <= gone]      # answered by voice, or shown again
+        if card.get("remind") and (self.m.modal or old and (old["art"].card.get("busy") or old["art"].card.get("ask"))):
+            self._parked.append(card)                      # you are in the middle of something
+            if self.m.modal and not old:
+                self.root.after(1500, self._unpark)
+            return
+        if old and old["art"].card.get("remind") and not set(old["art"].card["data"]) <= gone:
+            self._parked.append(old["art"].card)
+        if self._bub and self._bub["kind"] in ("caption", "info", "options"):
+            self._close_bubbles()
+        cx, cy, _px = self.logo_anchor()
+        display = self._display_factory()
+        stage = Stage(display)
+        display.pump = lambda: None                        # Tk's own loop already serves this thread's windows
+        try:
+            art = Card(stage, card, cx, cy, self._grab, ACCENTS.get(card.get("agent", "jarvis"), ACCENTS["jarvis"])[1],
+                       self._card_logo(card.get("agent", "jarvis")), old["art"] if old else None)
+        except Exception:
+            stage.dispose(); display.close()
+            raise
+        p = {"art": art, "stage": stage, "display": display, "top": None, "timer": None, "t0": time.monotonic(),
+             "ticking": False, "inside": False}
+        self._panels.append(p)
+        self._panel = p
+        top, c = self._catcher(art.x, art.y, art.w, art.h)
+        c.configure(bg="#808080", cursor="arrow")
+        c.bind("<Motion>", lambda e: self._panel_move(p, c, e))
+        c.bind("<Enter>", lambda e: self._panel_in(p, True))
+        c.bind("<Leave>", lambda e: (self._panel_in(p, False), self._panel_hot(p, None)))
+        c.bind("<MouseWheel>", lambda e: p is self._panel and art.scroll(-2 if e.delta > 0 else 2) and stage.flush())
+        c.bind("<ButtonRelease-1>", lambda e: self._panel_click(p, art.hit(e.x_root, e.y_root)))
+        p["top"] = top
+        self._panel_tick(p)
+        top.deiconify(); top.lift()
+        if old:
+            self._drop_panel(old)                          # the new one already stands in its place
+        self._panel_arm(p)
+
+    def _unpark(self):
+        if self._parked and not self._panel:
+            if self.m.modal:
+                self.root.after(1500, self._unpark)
+            else:
+                self.card(self._parked.pop())
+
+    def _grab(self, box):
+        from PIL import ImageGrab
+        return ImageGrab.grab(box)                         # behind the card; kept in memory only, never saved
+
+    def _card_logo(self, agent):
+        try:
+            from .effects import load_sprite_image
+            return load_sprite_image(BADGE_ART.get(agent, agent))
+        except Exception:
+            return None
+
+    def _panel_arm(self, p):
+        if p["timer"]:
+            self.root.after_cancel(p["timer"])
+            p["timer"] = None
+        c = p["art"].card
+        if p is self._panel and not (p["inside"] or p["art"].pinned or c.get("busy") or c.get("ask")):
+            p["timer"] = self.root.after(int(c.get("stay", INFO_SEC) * 1000), lambda: (p.update(timer=None), p is self._panel and self._close_panel()))
+
+    def _panel_in(self, p, inside):
+        p["inside"] = inside
+        self._panel_arm(p)
+
+    def _panel_move(self, p, c, e):
+        key = p["art"].hit(e.x_root, e.y_root)
+        c.configure(cursor="hand2" if key else "arrow")
+        self._panel_hot(p, key)
+
+    def _panel_hot(self, p, key):
+        if p is self._panel and p["art"].hover(key):
+            p["stage"].flush()
+
+    def _panel_click(self, p, key):
+        if p is not self._panel or key is None:
+            return
+        art = p["art"]
+        if key == "pin":
+            art.pin(); p["stage"].flush()
+            self._panel_arm(p)
+        elif key == "copy":
+            self.root.clipboard_clear()
+            self.root.clipboard_append(art.text())
+            art.update({"foot": "Copied"}); p["stage"].flush()
+        elif key == "report":
+            self._close_panel()
+            if self.cb["command"]:
+                self.cb["command"]("Jarvis, open the report")
+        elif isinstance(key, tuple):                       # a file in the list that answers "which one?"
+            if self._box and self._box["kind"] == "ask":
+                self._resolve(str(key[1] + 1))
+        elif key not in ("close", "stop"):                 # the card's own buttons
+            extra = next((b[3] for b in art.card.get("buttons", []) if b[0] == key and len(b) > 3), None)
+            data = art.card.get("data")
+            self._close_panel()
+            if extra and self.cb["command"]:
+                self.cb["command"](extra)
+            elif self.cb["card"]:
+                threading.Thread(target=self.cb["card"], args=(key, data), daemon=True).start()
+        else:                                              # close / stop
+            asking = art.card.get("ask") and self._box and self._box["kind"] == "ask"
+            busy = art.card.get("busy")
+            self._close_panel()
+            if asking:
+                self._resolve(None)
+            elif busy:
+                self._stop()
+
+    def _panel_tick(self, p):
+        """Runs only while the card opens, closes or searches; a card that just stands there costs nothing."""
+        p["ticking"] = False
+        if p.get("gone"):
+            return
+        t = time.monotonic() - p["t0"]
+        try:
+            done, still = p["art"].frame(t), p["art"].still(t)
+            p["stage"].flush()
+        except Exception:
+            done, still = True, False
+        if done:
+            self._drop_panel(p)
+        elif not still:
+            p["ticking"] = True
+            self.root.after(33 if p["art"].card.get("busy") else 16, self._panel_tick, p)
+
+    def _close_panel(self, fast=False):
+        p, self._panel = self._panel, None
+        if not p:
+            return
+        if p["timer"]:
+            self.root.after_cancel(p["timer"]); p["timer"] = None
+        if p["top"] is not None:
+            p["top"].destroy(); p["top"] = None            # no more clicks from this moment
+        if fast:
+            self._drop_panel(p)
+        else:
+            p["art"].leave(time.monotonic() - p["t0"])
+            if not p["ticking"]:
+                self._panel_tick(p)
+            if self._parked:
+                self.root.after(600, self._unpark)
+
+    def _drop_panel(self, p):
+        if not p.get("gone"):
+            p["gone"] = True
+            if p is self._panel:
+                self._panel = None
+            if p["timer"]:
+                self.root.after_cancel(p["timer"]); p["timer"] = None
+            if p["top"] is not None:
+                p["top"].destroy(); p["top"] = None
+            self._panels.remove(p)
+            p["stage"].dispose()
+            p["display"].close()
+
     def _popup_menu(self, e):
         self.menu.delete(0, "end")
         for _key, _icon, label, _col, act, _tip in self._options():
@@ -751,6 +943,9 @@ class HudApp:
             self._drag = (x0, y0, r0, t0, True)
             if self._bub and self._bub["kind"] != "ask":
                 self._close_bubbles(fast=True)
+            if self._panel and not self._drag_card:
+                self._drag_card = {**self._panel["art"].card, "_pinned": self._panel["art"].pinned}    # it follows when you let go
+                self._close_panel(fast=True)
             self._right, self._top = clamp_anchor(r0 + dx, t0 + dy, self.k(LW), self.k(LH), self._sw, self._sh)
             self._place()
 
@@ -760,6 +955,9 @@ class HudApp:
         if moved:
             if self.pos_path:
                 save_pos(self.pos_path, self._right, self._top)  # remembered across restarts
+            back, self._drag_card = self._drag_card, None
+            if back and not self._panel and not (back.get("busy") and not self.m.activity):
+                self.card(back)
             if self.m.draft_pending:
                 self._open_options()
         elif not self.m.modal:
@@ -779,6 +977,8 @@ class HudApp:
 
     def _quit(self):
         self._close_bubbles(fast=True)
+        for p in list(self._panels):
+            self._drop_panel(p)
         for b in list(self._shown):
             self._drop_bubbles(b)
         self.root.destroy()
