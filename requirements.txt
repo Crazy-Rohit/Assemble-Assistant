@@ -24,3 +24,6 @@ vosk>=0.3.45                      # always listening ("Jarvis, ..."); push-to-ta
 # --- Phase 5 (optional): Hindi-friendly fallback model for commands the rules don't understand
 # llama-cpp-python>=0.2.90        # CPU build; model file models/qwen2.5-1.5b-instruct-q4_k_m.gguf
 # Catchphrase clips + Avengers theme need NO package (stdlib winmm player, voice/wavplay.py).
+
+# --- Excel files: Jarvis storage report and Strange schedule
+openpyxl>=3.1
