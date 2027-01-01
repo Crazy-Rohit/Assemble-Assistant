@@ -5,7 +5,7 @@ import re
 from dataclasses import dataclass, replace
 
 from . import intent_args as ia
-from . import storage, terminal
+from . import schedule, storage, terminal
 from .browsers import BROWSER_WORDS
 from .roster import ROSTER, agent_for_action
 from .safety import owner_of
@@ -139,6 +139,8 @@ def split_clauses(raw: str, splitter: re.Pattern, wake_word: str | None = None) 
     parts = [p for p in splitter.split(raw) if p.strip()]
     if len(parts) > 1:
         whole, first, second = (_route(p, wake_word) for p in (raw, parts[0], parts[1]))
+        if first.args.get("op") == "add" and not schedule.has_time(parts[0]) and schedule.has_time(raw):
+            return [raw]                       # 'remind me to save my work then shut down at 9'
         if whole.reason == "dictation" and whole.args.get("target") and second.action != "ui.type_draft" and \
                 not (first.args.get("text") and first.args.get("target")):
             return [raw]
@@ -157,6 +159,10 @@ def _route(raw: str, wake_word: str | None = None) -> Decision:
         other = hint and hint != "thor"
         return Decision("thor", "ui.type_draft", "dictation", ia.parse_draft(raw),
                         f"{ROSTER[hint].name} doesn't handle that; routing to {ROSTER['thor'].name}." if other else "", hint)
+
+    wish = schedule.parse(raw, named=hint == "strange") if hint in (None, "strange") else None
+    if wish:                                   # 'remind me to shut down the pc at 9' is a reminder, not a shutdown
+        return Decision("strange", "memory.routine", "schedule", wish, explicit_agent=hint)
 
     if hint in (None, "jarvis"):                                       # "terminal me ipconfig chalao", "mera ip address"
         bare = re.sub(r"^\W*(?:(?:hey|ok|okay)\W+)?(?:avengers?\W+)?(?:jarvish?\b|friday\b|j\.a\.r\.v\.i\.s\.?)?[\s,:]*", "", raw,
