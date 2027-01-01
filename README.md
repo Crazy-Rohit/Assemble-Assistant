@@ -72,7 +72,7 @@ For the optional "Jarvis, ..." wake word, unzip `vosk-model-small-en-in-0.4` fro
 
 ## Models and fine-tuning
 
-Model files are **not** in this repository. Commands the built-in rules know work without any model. For freer phrasing:
+I fine-tuned the fallback model (Qwen2.5-0.5B) for these commands myself. Model files are **not** in this repository. Commands the built-in rules know work without any model. For freer phrasing:
 
 1. **Intent classifier** (tiny, trains on your PC in about a minute):
    ```
