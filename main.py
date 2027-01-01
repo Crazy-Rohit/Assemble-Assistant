@@ -282,7 +282,8 @@ def run_interactive(cfg, args) -> int:
     if args.voice:
         from voice.engine import VoiceEngine
         engine = VoiceEngine(vcfg, session.on_voice_command, lambda: session.busy or not session.q.empty(), session.kill,
-                             speaker=speaker, on_state=session.on_voice_state)
+                             speaker=speaker, on_state=session.on_voice_state,
+                             understood=session.understood, app_names=session.app_names)
         session.voice = engine
         for note in engine.start():
             print(f"[voice] {note}")
@@ -296,6 +297,7 @@ def run_interactive(cfg, args) -> int:
             app = HudApp(on_stop=session.kill,
                          on_mic=(lambda: remember_mic(session.voice.cycle_mode())) if session.voice else None,
                          on_meeting=(lambda: session.voice.toggle_meeting()) if session.voice else None,
+                         on_card=session.on_card,
                          hotkey=vcfg["hotkey"],
                          on_command=lambda t: session.submit(t, "ui"),
                          on_send=lambda: session.submit("send", "ui"),
@@ -305,10 +307,12 @@ def run_interactive(cfg, args) -> int:
                 effects.dock_target, effects.on_docked = app.logo_anchor, app.docked
             app.mic_mode(session.voice.mode if session.voice else "off")
             app.health(monitor.step(0)["level"], monitor.last)
+            app.root.after(9000, lambda: agents["strange"].start(session.on_reminder))      # after the greeting
             app.root.after(500, session.greet)         # once the window is really on screen
             app.run()
             return 0
         session.greet()
+        agents["strange"].start(session.on_reminder)
         print("Type commands (or use the hotkey). 'exit' quits.")
         while True:
             try:
@@ -322,6 +326,7 @@ def run_interactive(cfg, args) -> int:
             session.run_now(line, "typed")
     finally:
         monitor.stop()
+        agents["strange"].stop()
         app_mute.close()                  # never leave the other apps muted
         if fallback:
             fallback.close()

@@ -14,6 +14,7 @@ from __future__ import annotations
 import queue
 import re
 import threading
+import time
 
 from . import heard, langs
 from .io import IO
@@ -229,6 +230,8 @@ class SessionIO(IO):
             if s.voice:
                 s.voice.cancel()
 
+APP_MIN = 0.5                          # below this an unknown app name was most likely misheard
+
 
 class Session:
     def __init__(self, orch, ctx, cfg: dict, hud=None, speaker=None, voice=None, console: bool = True,
@@ -243,6 +246,7 @@ class Session:
         self.lang = "english" if self.talk == "english" else "hindi"      # language of the current reply
         self.meeting = False               # another app uses the mic (a call): replies are written, not spoken
         self.asking = False                # a question is open: its picture stays while the mic listens
+        self.carded = None                 # answer card of the current command (Jarvis), shown instead of a bubble
         self.items, self.more = [], 0      # file names Doom listed for the current delete
         self.agent: str | None = None      # agent handling the current command
         self._spoken: dict[str, int] = {}  # replies spoken per agent (rotates primary / alternate catchphrase)
@@ -357,6 +361,9 @@ class Session:
                 self.agent = None
                 self.ctx.source, self.ctx.confidence, self.ctx.danger = "typed", 1.0, None
                 if self.hud:
+                    if self.carded and (self.carded.get("busy") or self.carded.get("ask")):
+                        self.hud.card(None)            # stopped or failed while searching: no card stays behind
+                    self.carded = None
                     self.hud.idle()
 
     def greet(self) -> None:
@@ -425,6 +432,31 @@ class Session:
             d = classifier_decision(clf, text, d, self.lang, self.ctx.gate)[0] if clf else None
         return d is not None and (d.explicit_agent or not d.action.startswith("power.")) and d.action not in ("core.unknown", "core.chat")
 
+    def understood(self, text: str, first: bool = False) -> bool:
+        """Is this a command as it stands (an app to open must exist)? first=False: the second try, which may never become
+        a shutdown, a delete or something to type."""
+        from .router import route
+        text = heard.fix(text)
+        if self._quick(text) or self.ctx.gate.is_send(text) or self.ctx.gate.is_discard(text):
+            return first
+        d, iron = route(text, self.ctx.cfg.get("wake_word")), getattr(self.orch, "agents", {}).get("iron_man")
+        if d.action in ("core.unknown", "core.chat") or d.unsure:
+            return False
+        if d.action == "os.open_app" and d.args.get("app") and hasattr(iron, "knows") and not iron.knows(d.args["app"], guess=False):
+            return False
+        return first or not d.action.startswith(("power.", "delete.", "file.", "ui.type", "core."))
+
+    def app_names(self) -> list[str]:
+        from . import apps_index
+        iron = getattr(self.orch, "agents", {}).get("iron_man")
+        return apps_index.spoken_names(apps_index.load(iron.index_path)) if hasattr(iron, "index_path") else []
+
+    def _no_such_app(self, text: str) -> bool:
+        from .router import route
+        d, iron = route(text, self.ctx.cfg.get("wake_word")), getattr(self.orch, "agents", {}).get("iron_man")
+        return d.action == "os.open_app" and not d.explicit_agent and bool(d.args.get("app")) and \
+            hasattr(iron, "knows") and not iron.knows(d.args["app"])
+
     @staticmethod
     def _quick(text: str) -> bool:
         return bool(control_of(text) or langs.command(text) or norm(text) in STOP_WORDS)
@@ -434,6 +466,11 @@ class Session:
         text = heard.fix(text)                         # "note pad kholo" -> "notepad kholo"
         if via == "follow" and not self._meant_for_us(text):
             return False                               # no message: the window stays open and you may be talking
+        if via == "follow" and confidence < APP_MIN and self._no_such_app(text):
+            print(f"[voice:{via} {confidence:.0%}] not sure, ignored: {text}")
+            if self.hud:
+                self.hud.hint("I did not catch the app name. Please say it again.")
+            return False                               # half heard and no such app: no agent starts, no error
         print(f"[voice:{via} {confidence:.0%}] {text}")
         if self.hud:
             self.hud.heard(text, confidence)
@@ -456,6 +493,27 @@ class Session:
         elif kind == "note":
             self.hud.hint(str(value))
 
+    def on_reminder(self, now_due: list, missed: list) -> None:
+        """Doctor Strange's clock: shown as a card and spoken (during a call: only shown)."""
+        for _ in range(120):                           # not into the middle of a command or an open question
+            if not (self.busy or self.asking):
+                break
+            time.sleep(0.5)
+        card = self.orch.agents["strange"].remind(now_due, missed)
+        print(f"[Doctor Strange] {card['say']}")
+        if self.hud:
+            self.hud.card(card)
+        if self.speaker:
+            tr = self.tr(card["say"])
+            self.speaker.say(tr[0] if tr else card["say"], agent="strange", clip=False, english=card["say"])
+
+    def on_card(self, key: str, data) -> None:
+        """A button on a reminder card."""
+        msg = self.orch.agents["strange"].action(key, data, self.ctx.live)
+        print(f"[Doctor Strange] {msg}")
+        if self.hud:
+            self.hud.hint(msg)
+
     def on_health(self, sample: dict) -> None:
         if self.hud:
             self.hud.health(sample.get("level", "green"), sample)
@@ -476,7 +534,12 @@ class Session:
             if self.hud and getattr(self.effects, "dock_target", None) is not None:
                 self.hud.expect_dock(dock_as or effect, dock_ms)
 
-    def _on_event(self, kind: str, **d) -> None:
+    def _on_event(self, kind: str, **d):
+        if kind == "card":                             # -> True: shown, so the agent can keep its words short
+            if self.hud:
+                self.carded = d["card"]
+                self.hud.card(d["card"])
+            return bool(self.hud)
         if kind == "start":
             self.agent = d["agent"]
             self.items, self.more = [], 0
@@ -497,6 +560,7 @@ class Session:
             self._fx(d["agent"], work=True)
         elif kind == "result":
             tr = self.tr(d["message"])
+            card = self.carded if d["ok"] and self.carded and not (self.carded.get("busy") or self.carded.get("ask")) else None
             shown = tr[1] if tr else d["message"]
             if d["agent"] == "doom":
                 self.box(shown.split("\n")[0], final=True)
@@ -504,18 +568,19 @@ class Session:
                 self._fx("avengers", dock_ms=5000, error=True)   # every failure: Avengers, in amber
             if self.hud:
                 self.hud.show_result(d["agent"], d["ok"], shown)
-                if self.meeting or (d["agent"] == "jarvis" and d["ok"]):   # nothing is spoken / worth reading: show it
+                if not card and (self.meeting or (d["agent"] in ("jarvis", "strange") and d["ok"])):   # nothing is spoken / worth reading: show it
                     self.hud.tell("\n".join(shown.split("\n")[:7]))
             if self.speaker:
                 from voice.tts import speech_for
+                said = (card or {}).get("say") or langs.brief(d["message"])        # the list is on the card: say the short part
                 n = self._spoken[d["agent"]] = self._spoken.get(d["agent"], -1) + 1
                 cp = spoken_catchphrase(d["agent"], n)          # primary, then the alternate(s), in turn
                 # character voice + optional catchphrase clip from voice/sfx/<agent>/ (replaces the spoken catchphrase)
                 if not tr and not langs.is_hindi(d["message"]):
-                    self.speaker.say(speech_for(cp, langs.brief(d["message"]), d["ok"]), agent=d["agent"], catchphrase=cp)
+                    self.speaker.say(speech_for(cp, said, d["ok"]), agent=d["agent"], catchphrase=cp)
                 else:                                           # English dialogue, then the news in Hindi
                     self.speaker.say(cp, agent=d["agent"], catchphrase=cp)
-                    self.speaker.say(tr[0] if tr else speech_for(None, langs.brief(d["message"])), agent=d["agent"], clip=False,
-                                     english=speech_for(None, langs.brief(d["message"])))
+                    self.speaker.say(tr[0] if tr else speech_for(None, said), agent=d["agent"], clip=False,
+                                     english=speech_for(None, said))
         elif kind == "draft" and self.hud:
             self.hud.draft(bool(d.get("pending")))

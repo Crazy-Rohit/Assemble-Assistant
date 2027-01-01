@@ -226,6 +226,15 @@ _T = [(re.compile(rx, re.S), fn if callable(fn) else _two(*fn)) for rx, fn in (
     (r"The clipboard is empty\.", ("क्लिपबोर्ड ख़ाली है।", "Clipboard khaali hai")),
     (r"Clipboard has (?P<n>\d+) file\(s\) \(\w+\): (?P<l>.+?)\. Say .*",
      ("क्लिपबोर्ड में {n} फ़ाइलें हैं।", "Clipboard me {n} file: {l}")),
+    # Doctor Strange
+    (r"I will remind you (?P<w>.+?): (?P<t>.+?)\.(?: Your Excel file is open.*)?", ("ठीक है, याद दिला दूँगा: {t}।", "Yaad dila dunga: {t} ({w})")),
+    (r"I will remind you again in (?P<n>\d+) minutes\.", ("{n} मिनट बाद फिर याद दिलाऊँगा।", "{n} minute baad phir yaad dilaunga")),
+    (r"Reminder: (?P<t>.+)\.", ("याद दिलाना था: {t}।", "Yaad dilana tha: {t}")),
+    (r"You missed a reminder: (?P<t>.+)\.", ("यह रह गया था: {t}।", "Ye reh gaya tha: {t}")),
+    (r"You have (?P<n>\d+) reminders: (?P<t>.+)\.", ("{n} काम याद दिलाने थे: {t}।", "{n} reminder: {t}")),
+    (r"Done: (?P<t>(?!\d+ item).+?)\.(?: Your Excel file is open.*)?", ("हो गया: {t}।", "Ho gaya: {t}")),
+    (r"Cancelled: (?P<t>.+?), (?P<w>.+?)\.(?: Your Excel file is open.*)?", ("रद्द कर दिया: {t}।", "Cancel kiya: {t} ({w})")),
+    (r"I found nothing like that in your schedule\. Nothing was changed\.", ("शेड्यूल में ऐसा कुछ नहीं मिला।", "Schedule me aisa kuch nahi mila")),
     # Avengers: power and general
     (r"(?P<k>Shutdown|Restart|Sleep) cancelled - nothing was changed\.",
      lambda g: (f"{_POWER[g['k'].lower()][0]} रद्द कर दिया। कुछ नहीं बदला।", f"{g['k']} cancel - kuch nahi badla")),
@@ -303,6 +312,10 @@ _ASK = {"Which app?": ("कौन सा ऐप?", "Kaunsa app?"), "Search for w
 
 def ask(prompt: str) -> tuple[str, str] | None:
     """An open question -> (Hindi to speak, Hinglish to show)."""
+    meant = re.fullmatch(r"Did you mean (.+)\?", prompt.strip())
+    if meant:
+        names = meant[1].replace(" or ", " ya ")
+        return f"क्या आपका मतलब {names} था?", f"Kya aapka matlab {names} tha?"
     return _ASK.get(re.sub(r"\s*\([^)]{4,}\)", "", prompt).strip().rstrip(":").strip())
 
 
