@@ -1,6 +1,7 @@
 """J.A.R.V.I.S. - looks through your files and storage (core/storage.py). He only looks: deleting stays Dr. Doom's job.
 
-The short answer is spoken; the full lists go into one Excel report that never leaves this PC."""
+The short answer is spoken; with the HUD the list opens as a card (ui/card.py), and the full lists go into one Excel report.
+Nothing ever leaves this PC."""
 from __future__ import annotations
 
 import os
@@ -22,6 +23,7 @@ SAFE = {k for k, name in storage.KINDS.items() if name in ("Videos", "Photos", "
 _NUMBER = {w: i for i, ws in enumerate(("one ek pehla pehli first", "two do doosra dusra doosri dusri second to too",
                                         "three teen teesra tisra teesri third", "four char chaar chautha fourth for",
                                         "five paanch panch fifth"), 1) for w in ws.split()}
+TITLES = {"intel.big": "Biggest files", "intel.dupes": "Duplicate files", "intel.old": "Old files"}
 SHOWN = 6                          # result lines in the speech bubble
 HELP = ("I can look through your files and storage. Try: 'storage kahan bhara hai', 'sabse badi files dikhao', "
         "'duplicate files dhoondo', 'purani files dikhao', 'resume dhoondo', 'kaunsi app zyada RAM le rahi hai', "
@@ -37,6 +39,50 @@ def pick(answer: str, names: list) -> int | None:
             return n - 1
     hits = [i for i, n in enumerate(names) if norm(answer) and norm(answer) in norm(n)]
     return hits[0] if len(hits) == 1 else None
+
+
+def place(path: str) -> str:
+    """Folder of a file, short: your own folder is left out."""
+    folder, home = os.path.dirname(path), os.path.expanduser("~")
+    return folder[len(home) + 1:] or "Your folder" if os.path.normcase(folder + "\\").startswith(os.path.normcase(home + "\\")) else folder
+
+
+def day(t: float) -> str:
+    return time.strftime("%d-%m-%Y", time.localtime(t))
+
+
+def terminal_card(args: dict, head: str, lines: list, memory=None) -> dict:
+    """Printed lines -> card. memory = (used, total) in bytes."""
+    ask, title = args.get("ask"), head.rstrip(":").split(", newest")[0]
+    card = {"title": title, "foot": time.strftime("Checked %H:%M")}
+    if ask in ("ram_apps", "cpu_apps"):
+        unit = "MB" if ask == "ram_apps" else "%"
+        got = [(m[1], float(m[2].replace(",", "."))) for m in (re.match(r"(.+): ([\d.,]+) ?" + unit + "$", r) for r in lines) if m]
+        if got:
+            top = max(v for _n, v in got) or 1
+            show = (lambda v: human(v * storage.MB)) if unit == "MB" else (lambda v: f"{v:g}%")
+            card["rows"] = [{"name": n, "value": show(v), "bar": v / top} for n, v in got]
+            card["say"] = f"{got[0][0]} uses the most, {show(got[0][1])}."
+            if unit == "MB" and memory:
+                used, total = memory
+                card.update(headline=f"{human(used)} of {human(total)} in use", meter=used / total, meter_text=f"{used / total:.0%} full")
+            else:
+                card["headline"] = f"{got[0][0]}: {show(got[0][1])}"
+            return card
+    if "cmd" in args and not re.match(r"(?:dir|ls|tree)\b", args["cmd"], re.I):
+        return {**card, "title": args["cmd"], "kind": "text", "rows": [{"name": r} for r in lines], "say": "Here is the result."}
+    rows = []
+    for r in lines:
+        f = re.match(r"(.+) \((folder|[\d.]+ [KMG]B)\)  (\d\d-\d\d-\d{4})$", r)
+        kv = None if f or ask in ("wifi_saved", "startup", "printers") else re.match(r"([^:]{1,40}): (.+)$", r)
+        rows.append({"name": f[1], "note": f[3], "value": "Folder" if f[2] == "folder" else f[2]} if f else
+                    {"name": kv[1], "value": kv[2]} if kv else {"name": r})
+    if len(rows) == 1:                                     # one fact: big letters, no list
+        card.update(headline=rows[0].get("value") or rows[0]["name"], sub=rows[0]["name"] if rows[0].get("value") else None)
+        return card
+    if ask == "wifi_saved" or any("note" in r for r in rows):
+        card["headline"] = f"{len(rows)} {'networks' if ask else 'items'}"
+    return {**card, "rows": rows, "say": f"{title}: {lines[0]}." if ask == "ip" else "Here is the list."}
 
 
 class Jarvis(Agent):
@@ -59,6 +105,14 @@ class Jarvis(Agent):
                 "intel.report": "Opening the storage report", "intel.search": "Searching the web"
                 }.get(d.action, "Standing by")
 
+    def _card(self, ctx, **card) -> bool:
+        """Shows a card on the HUD. False = there is none (terminal, voice only): the words must do."""
+        send = getattr(ctx, "events", None)
+        try:
+            return bool(send and send("card", card={"agent": "jarvis", **card}))
+        except Exception:                                  # a picture must never lose the answer
+            return False
+
     def execute(self, d: Decision, ctx: Context) -> Result:
         do = {"intel.storage": self._storage, "intel.big": self._big, "intel.dupes": self._duplicates, "intel.old": self._old,
               "intel.find": self._find, "intel.report": self._open_report, "intel.run": self._terminal, "intel.search": self._web}.get(d.action)
@@ -78,7 +132,12 @@ class Jarvis(Agent):
         if s is None or (everything and not s.complete):
             ctx.io.say("  Looking through your storage. This can take a minute or two; say 'ruko' to stop.")
 
+        title = TITLES.get(d.action, "Storage")
+        if s is None or (everything and not s.complete):
+            self._card(ctx, title=title, headline="Checking your files…", sub="This can take a minute", busy=True)
+
         def progress(n):
+            self._card(ctx, title=title, headline="Checking your files…", sub=f"{n:,} files so far", busy=True)
             ctx.io.say(f"  {n:,} files checked so far...")
         if s is None:
             s = self._scan = storage.scan(self.drive, ctx.abort_event, progress, everything=False)
@@ -86,8 +145,15 @@ class Jarvis(Agent):
             s = self._scan = storage.finish(s, ctx.abort_event, progress)
         return s
 
-    def _done(self, ctx, s, text) -> Result:
+    def _done(self, ctx, s, text, **card) -> Result:
         """Adds the report; a report that cannot be written never loses the answer."""
+        res = self._with_report(ctx, s, text)
+        if card:
+            self._card(ctx, foot=time.strftime("Checked %H:%M", time.localtime(s.when)), say=card.pop("say", None) or text.split(". ")[0].rstrip(".") + ".",
+                       report=ctx.live and self.report.is_file(), **card)
+        return res
+
+    def _with_report(self, ctx, s, text) -> Result:
         if not ctx.live:
             return Result(True, text + " [DRY-RUN: no report written]", simulated=True)
         try:
@@ -113,7 +179,13 @@ class Jarvis(Agent):
             ctx.io.say("  (Program folders were only counted for a minute, so theirs can be bigger than shown.)")
         top = ", ".join(f"{k} {human(n)}" for k, n in kinds[:3])
         where = f" The biggest folder is {os.path.basename(folders[0][1])}, {human(folders[0][0])}." if folders else ""
-        return self._done(ctx, s, f"{human(s.free)} is free of {human(s.total)}. Most space goes to {top}.{where}")
+        names = [os.path.basename(p) or p for _n, p in folders]
+        full = 1 - s.free / s.total if s.total else 0
+        return self._done(ctx, s, f"{human(s.free)} is free of {human(s.total)}. Most space goes to {top}.{where}",
+                          title="Storage", headline=f"{human(s.free)} free of {human(s.total)}", meter=full, meter_text=f"{full:.0%} full",
+                          sub="Program folders can be bigger than shown" if s.partial else None,
+                          rows=[{"name": name if names.count(name) == 1 else f"{os.path.basename(os.path.dirname(p))}\\{name}", "path": p,
+                                 "value": human(n), "bar": n / max(1, folders[0][0])} for (n, p), name in zip(folders, names)])
 
     def _big(self, d, ctx):
         s = self._look(d, ctx)
@@ -121,9 +193,13 @@ class Jarvis(Agent):
         if not files:
             return Result(True, "I found no file of your own bigger than 1 MB.")
         self._lines(ctx, (f"{human(n):>9}  {p}" for n, _t, p in files))
-        first = ", ".join(f"{os.path.basename(p)}, {human(n)}" for n, _t, p in files[:3])
-        return self._done(ctx, s, f"Your biggest files: {first}. Together the top {len(files)} use "
-                                  f"{human(sum(f[0] for f in files))}.")
+        first, used = ", ".join(f"{os.path.basename(p)}, {human(n)}" for n, _t, p in files[:3]), human(sum(f[0] for f in files))
+        return self._done(ctx, s, f"Your biggest files: {first}. Together the top {len(files)} use {used}.",
+                          title="Biggest files", headline=f"{len(files)} files use {used}", say=f"Your {len(files)} biggest files use {used}.", rows=self._file_rows(files))
+
+    @staticmethod
+    def _file_rows(files):
+        return [{"name": os.path.basename(p), "note": f"{place(p)}  ·  {day(t)}", "value": human(n), "path": p} for n, t, p in files]
 
     def _old(self, d, ctx):
         s, days = self._look(d, ctx), int(d.args.get("days") or 183)
@@ -134,7 +210,9 @@ class Jarvis(Agent):
         self._lines(ctx, (f"{human(n):>9}  {time.strftime('%d-%m-%Y', time.localtime(t))}  {p}" for n, t, p in files[:20]))
         return self._done(ctx, s, f"{len(files)} files were not changed for {age}. They use {human(sum(f[0] for f in files))}. "
                                   f"The biggest is {os.path.basename(files[0][2])}, {human(files[0][0])}. Not changed does not "
-                                  f"mean not needed, so check before you remove one.")
+                                  f"mean not needed, so check before you remove one.",
+                          title="Old files", headline=f"{len(files)} files use {human(sum(f[0] for f in files))}",
+                          sub=f"Not changed for {age}. Check before you remove one", rows=self._file_rows(files[:50]))
 
     def _duplicates(self, d, ctx):
         s = self._look(d, ctx)
@@ -147,7 +225,11 @@ class Jarvis(Agent):
         for n, paths in g[:10]:
             ctx.io.say(f"    {human(n)} x {len(paths)}: " + " | ".join(paths[:3]))
         return self._done(ctx, s, f"{len(g)} files exist more than once. The extra copies use {human(storage.wasted(g))}. "
-                                  f"The biggest is {os.path.basename(g[0][1][0])}.")
+                                  f"The biggest is {os.path.basename(g[0][1][0])}.",
+                          title="Duplicate files", headline=f"Extra copies use {human(storage.wasted(g))}",
+                          sub=f"{len(g)} files exist more than once",
+                          rows=[{"name": os.path.basename(ps[0]), "note": f"{len(ps)} copies: " + ", ".join(dict.fromkeys(place(p) for p in ps)),
+                                 "value": human(n), "path": " | ".join(ps)} for n, ps in g[:50]])
 
     # ------------------------------------------------------------------ the report
     def _write(self, s) -> None:
@@ -219,6 +301,8 @@ class Jarvis(Agent):
     # ------------------------------------------------------------------ terminal
     def _terminal(self, d, ctx):
         """Runs also in dry-run: these commands change nothing."""
+        ask = terminal.ASK.get(d.args.get("ask"), ("Terminal",))[0]
+        self._card(ctx, title=ask.rstrip(":"), headline="Looking…", busy=True)
         try:
             head, out = terminal.answer(d.args, ctx.abort_event)
         except terminal.NotAllowed as e:
@@ -231,10 +315,14 @@ class Jarvis(Agent):
             ctx.io.say("    " + r)
         if not rows:
             return Result(True, f"{head} nothing was found.")
+        carded = self._card(ctx, **terminal_card(d.args, head, rows if "cmd" not in d.args else [r.rstrip() for r in out.split("\n") if r.strip()],
+                                                 self._memory() if d.args.get("ask") == "ram_apps" else None))
         if len(rows) == 1:
             return Result(True, f"{head} {rows[0]}")
         if len(rows) <= SHOWN:
             return Result(True, "\n".join([head, *rows]))
+        if carded:                                         # everything is on the card, which can scroll
+            return Result(True, "\n".join([head, *rows[:SHOWN - 1], f"... {len(rows) - SHOWN + 1} more lines"]))
         if ctx.live:                                       # too long for a bubble: the whole text opens in Notepad
             self.output.parent.mkdir(parents=True, exist_ok=True)
             self.output.write_text(f"{head}\n\n{out}\n", encoding="utf-8-sig")
@@ -242,7 +330,24 @@ class Jarvis(Agent):
         return Result(True, "\n".join([head, *rows[:SHOWN - 1], f"... {len(rows) - SHOWN + 1} more lines" +
                                        (" are open in Notepad" if ctx.live else "")]))
 
+    @staticmethod
+    def _memory():
+        from core.sysinfo import health_sample, scan
+        try:
+            free, total = health_sample(None, with_disk=False)["ram_free_mb"], scan()["ram_total_gb"] * 1024
+            return (total - free) * storage.MB, total * storage.MB
+        except (KeyError, TypeError):
+            return None
+
     # ------------------------------------------------------------------ find a file
+    @staticmethod
+    def _hit_row(path):
+        try:
+            st = os.stat(path)
+            return {"name": os.path.basename(path), "note": f"{place(path)}  ·  {day(st.st_mtime)}", "value": human(st.st_size), "path": path}
+        except OSError:
+            return {"name": os.path.basename(path), "note": place(path), "path": path}
+
     @staticmethod
     def _show_in_folder(path):
         import subprocess
@@ -250,6 +355,8 @@ class Jarvis(Agent):
 
     def _find(self, d, ctx):
         words = d.args.get("words", "")
+        title = "Find: " + (words + " " + (d.args.get("kind") or "")).strip()
+        self._card(ctx, title=title, headline="Looking for it…", busy=True)
         hits = storage.find(words, self.roots, storage.exts_of(d.args.get("kind")), ctx.abort_event)
         what = (words + " " + (d.args.get("kind") or "")).strip()
         if not hits:
@@ -259,9 +366,13 @@ class Jarvis(Agent):
             top = hits[:5]
             rows = [f"{i}. {os.path.basename(p)[:44]} ({os.path.basename(os.path.dirname(p))[:18]})" for i, p in enumerate(top, 1)]
             self._lines(ctx, hits[:20])
+            many = f"{len(hits)}{'+' if len(hits) >= 200 else ''}"
+            carded = self._card(ctx, title=title, headline=f"{many} files found", sub="Say the number, or click the file" + ("" if len(hits) <= 20 else ". These are the first 20"), ask=True,
+                                rows=[self._hit_row(p) for p in hits[:20]])
+            if carded:
+                top, rows = hits[:20], []
             try:
-                ans = ctx.io.ask(f"I found {len(hits)}{'+' if len(hits) >= 200 else ''} files. Which number should I open?\n"
-                                 + "\n".join(rows))
+                ans = ctx.io.ask("\n".join([f"I found {many} files. Which number should I open?", *rows]))
             except (EOFError, KeyboardInterrupt):
                 ans = ""
             i = pick(ans, [os.path.basename(p) for p in top])
