@@ -19,7 +19,7 @@ from core.logger import get_log
 
 from .audio import MicRecorder, pcm16_to_float
 from .hotkey import HotkeyListener
-from .stt import Transcript, WhisperSTT
+from .stt import Transcript, WhisperSTT, app_prompt
 from .mic_use import MicWatch
 from .wake import DEFAULT_MODEL, WakeListener
 
@@ -35,13 +35,15 @@ def without_name(text: str, name: str) -> str:
     return f"{'Jarvis ' if name == 'jarvis' else ''}{rest}" if rest else ""
 
 
+_ABOUT_APPS = re.compile(r"\b(?:open|launch|start|close|khol\w*|chalu|band)\b", re.I)
 MODES = ("ptt", "wake", "muted")
 
 
 class VoiceEngine:
     def __init__(self, vcfg: dict, on_command, is_busy, on_kill, speaker=None, on_state=None,
                  stt=None, recorder=None, decode=pcm16_to_float, hotkey_factory=HotkeyListener,
-                 wake_factory=WakeListener, wake_model=DEFAULT_MODEL, watch_factory=MicWatch):
+                 wake_factory=WakeListener, wake_model=DEFAULT_MODEL, watch_factory=MicWatch,
+                 understood=None, app_names=None):
         self.cfg = vcfg
         self.on_command, self.is_busy, self.on_kill = on_command, is_busy, on_kill
         self.speaker, self.on_state = speaker, on_state or (lambda *a: None)
@@ -50,6 +52,8 @@ class VoiceEngine:
         self.recorder, self.decode = recorder or MicRecorder(), decode
         self._hotkey_factory, self._wake_factory, self.wake_model = hotkey_factory, wake_factory, wake_model
         self.mode = vcfg.get("mode", "ptt") if vcfg.get("mode") in MODES else "ptt"
+        self.understood, self.app_names = understood, app_names or (lambda: [])      # for the second try
+        self._pcm = None
         self._capture = threading.Lock()
         self._cancel = threading.Event()
         self.hotkey = self.wake = self.watch = None
@@ -86,6 +90,8 @@ class VoiceEngine:
         for t in (self.hotkey, self.wake, self.watch):
             if t:
                 t.stop()
+        if isinstance(self.wake, threading.Thread) and self.wake.is_alive():
+            self.wake.join(2)              # Python may not shut the audio library while this thread still reads the mic
 
     def wake_available(self) -> str | None:
         fn = getattr(self._wake_factory, "available", None)
@@ -211,10 +217,25 @@ class VoiceEngine:
 
     def _understand(self, pcm) -> Transcript | None:
         self.on_state("thinking", True)
+        self._pcm = pcm
         try:
             return self.stt.transcribe(self.decode(pcm))
         finally:
             self.on_state("thinking", False)
+
+    def _second_try(self, tr: Transcript, via: str, name: str = "") -> Transcript:
+        """Not a command as it was heard: the same sound once more, this time with the names of your apps in mind. Taken
+        only if that gives a command (never a dangerous one). Talk after a reply is tried again only if it was about an app."""
+        if not self.understood or self._pcm is None or self._cancel.is_set() or self.understood(tr.text, first=True) or \
+                (via == "follow" and not _ABOUT_APPS.search(tr.text)):
+            return tr
+        self.on_state("thinking", True)
+        try:
+            new = self.stt.transcribe(self.decode(self._pcm), prompt=app_prompt(self.app_names()))
+        finally:
+            self.on_state("thinking", False)
+        said = without_name(new.text, name) if name else new.text
+        return Transcript(said, new.confidence, new.no_speech) if new.usable and said and self.understood(said) else tr
 
     def capture(self, via: str = "hotkey", pcm: bytes | None = None, name: str = "", sec: float = 0) -> str:
         """Hear one command. pcm = it was already said together with the name. -> "sent", "ignored" (something was said,
@@ -252,6 +273,7 @@ class VoiceEngine:
                 elif via != "follow":                      # there you did not have to say anything more
                     self.on_state("note", "Didn't catch that.")
                 return "" if tr is None else "ignored"
+            tr = self._second_try(tr, via, name if pcm else "")
             self.log.info("voice via=%s conf=%.2f", via, tr.confidence)   # text not logged (privacy)
             sent = self.on_command(tr.text, tr.confidence, via) is not False
             return "sent" if sent else "ignored"
@@ -260,7 +282,7 @@ class VoiceEngine:
             self.log.error("voice capture: %s", e)
             return ""
         finally:
-            self._via = ""
+            self._via, self._pcm = "", None
             self._capture.release()
             self._resume()
             if sent and self.follow_sec and self.hands_free and turn == self._turn:

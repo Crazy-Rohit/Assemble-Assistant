@@ -9,6 +9,7 @@ from __future__ import annotations
 import difflib
 import json
 import os
+import re
 import subprocess
 import time
 from pathlib import Path
@@ -167,6 +168,43 @@ def resolve(index: dict, query: str) -> list[dict]:
             continue
         seen.add(a["key"]); out.append({**a, "score": s})
     return out
+
+
+# What people say -> a word in the app's name. Offered first when a name was half heard, and told to the speech model.
+SPOKEN = {"Word": "word", "Excel": "excel", "PowerPoint": "powerpoint", "VS Code": "visual studio code", "Chrome": "google chrome",
+          "Edge": "microsoft edge", "YouTube": "youtube", "Gmail": "gmail", "WhatsApp": "whatsapp", "Notepad": "notepad", "Calculator": "calculator",
+          "Paint": "paint", "Settings": "settings", "File Explorer": "file explorer", "Teams": "ms teams", "Zoom": "zoom workplace",
+          "Outlook": "outlook", "OneNote": "onenote", "Spotify": "spotify", "Android Studio": "android studio", "Telegram": "telegram",
+          "Task Manager": "task manager", "GitHub Desktop": "github desktop", "PyCharm": "pycharm", "Firefox": "firefox", "VLC": "vlc media player"}
+
+
+def spoken_names(index: dict | None) -> list[str]:
+    """The well-known apps that are on this PC."""
+    keys = {a["key"] for a in (index or {}).get("apps", [])}
+    return [n for n, key in SPOKEN.items() if any(k == key or k.startswith(key + " ") for k in keys)]
+
+
+def _sound(s: str) -> str:
+    """Roughly how it sounds: vowels and a soft r / h / w are often lost or swapped by the speech model."""
+    s = norm(s).replace("ph", "f").replace("ck", "k").replace("x", "ks").replace("q", "k").replace("z", "s").replace("v", "w")
+    s = re.sub(r"c(?=[eiy])", "s", s).replace("c", "k")
+    s = "".join(ch for i, ch in enumerate(s) if ch not in "aeiouyhr " or (i == 0 and ch in "aeiouyhr"))
+    return re.sub(r"(.)\1+", r"\1", "a" + s[1:] if s[:1] in "aeiouy" else s)
+
+
+def sounds_like(index: dict | None, query: str, floor: float = 0.69) -> list[dict]:
+    """Installed apps whose name sounds like a misheard one, best first (at most 3). Only ever used to ask, never to open."""
+    q = clean_query(query)
+    if len(q) < 3 or not index:
+        return []
+    ratio = lambda a, b: difflib.SequenceMatcher(None, a, b, autojunk=False).ratio()
+    hits = []
+    for name in spoken_names(index):
+        n = norm(name)
+        s = 0.45 * ratio(q.replace(" ", ""), n.replace(" ", "")) + 0.55 * ratio(_sound(q), _sound(n))
+        if s >= floor:
+            hits.append((s, name))
+    return [{**resolve(index, name)[0], "name": name, "score": s} for s, name in sorted(hits, reverse=True)[:3]]
 
 
 def is_ambiguous(matches: list[dict]) -> bool:

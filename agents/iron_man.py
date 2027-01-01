@@ -1,6 +1,7 @@
 """Iron Man / Stark - universal app & OS control (any installed app, any window). Power is NOT here (Avengers only)."""
 from __future__ import annotations
 
+import re
 from types import SimpleNamespace
 
 from core import apps_index, safety, winapi
@@ -58,6 +59,35 @@ class IronMan(Agent):
                 raise LookupError("no app chosen - cancelled")
             return pick
         return matches[0]
+
+    def knows(self, name: str, guess: bool = True) -> bool:
+        """Is an app of that name open or installed? Looks only at the saved list, so it is instant."""
+        idx = apps_index.load(self.index_path)
+        return not idx or bool(apps_index.match_windows(name, self.win.list_windows()) or apps_index.resolve(idx, name) or
+                               guess and apps_index.sounds_like(idx, name))
+
+    @staticmethod
+    def did_you_mean(ctx, heard: str, near: list[dict]) -> dict | None:
+        """'open wide' -> "Did you mean Word?" -> the app, or None."""
+        from .jarvis import pick
+        names = [m["name"] for m in near]
+        question = f"Did you mean {' or '.join(names)}?"
+        send = getattr(ctx, "events", None)
+        if send:
+            send("card", card={"agent": "iron_man", "title": f"I heard '{heard}'", "headline": question, "ask": True,
+                               "sub": "Say yes or no, or click the app" if len(near) == 1 else "Say the name or the number, or click it",
+                               "rows": [{"name": n} for n in names]})
+        try:
+            answer = (ctx.io.ask(question) or "").strip()
+        except (EOFError, KeyboardInterrupt):
+            return None
+        words = set(re.findall(r"\w+", answer.lower()))
+        if words & {"no", "nahi", "nahin", "nope", "cancel", "mat", "stop"}:
+            return None
+        n = pick(answer, names)
+        if n is None and len(near) == 1 and words & {"yes", "yeah", "yep", "haan", "han", "ha", "ji", "ok", "okay", "right", "sahi"}:
+            n = 0
+        return near[n] if n is not None else None
 
     def _app(self, ctx, d) -> str:
         name = d.args.get("app")
@@ -117,6 +147,14 @@ class IronMan(Agent):
         if act == "os.open_app":
             name = self._app(ctx, d)
             running = apps_index.match_windows(name, self.win.list_windows())
+            if ctx.source == "voice" and not running and not apps_index.resolve(self.index(), name):      # misheard?
+                near = apps_index.sounds_like(self.index(), name)
+                if near:
+                    meant = self.did_you_mean(ctx, name, near)
+                    if meant is None:
+                        return Result(True, "Okay, nothing was opened.")
+                    name = meant["name"]
+                    running = apps_index.match_windows(name, self.win.list_windows())
             if running:
                 w = running[0]
                 if not live:

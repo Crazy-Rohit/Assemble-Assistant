@@ -21,6 +21,15 @@ from core.sysctl import Unavailable
 HINGLISH_PROMPT = ("Avengers voice commands in English and Hinglish: Iron Man, Thor, Spidey, Hulk, Doom, Vision, "
                    "Jarvis, Captain. volume badhao, awaaz kam karo, chrome kholo, notepad band karo, bhej do, "
                    "downloads saaf karo, screenshot lo, PC band kar do, new tab, brightness 70.")
+
+
+def app_prompt(names) -> str:
+    """The vocabulary plus app names. Helps with 'open ...' but makes other commands worse (measured), so it is only
+    used for a second try."""
+    said = [f"open {n}" if i % 2 == 0 and i < 4 else f"{n} kholo" if i < 2 else n for i, n in enumerate(names[:20])]
+    return HINGLISH_PROMPT + (" " + ", ".join(said) + "." if said else "")
+
+
 _UNITS = {"zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8,
           "nine": 9, "ten": 10, "eleven": 11, "twelve": 12, "fifteen": 15, "twenty": 20, "thirty": 30,
           "forty": 40, "fifty": 50, "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90, "hundred": 100}
@@ -126,13 +135,13 @@ class WhisperSTT:
             self._timer.daemon = True
             self._timer.start()
 
-    def transcribe(self, audio) -> Transcript:
+    def transcribe(self, audio, prompt: str | None = None) -> Transcript:
         with self._lock, _below_normal_priority():
             model = self._load()
             segments, _info = model.transcribe(audio, language=self.language, beam_size=1, best_of=1,
                                                vad_filter=False, condition_on_previous_text=False,
                                                without_timestamps=True, temperature=0.0,
-                                               initial_prompt=HINGLISH_PROMPT if self.language == "en" else None)
+                                               initial_prompt=(prompt or HINGLISH_PROMPT) if self.language == "en" else None)
             segs = list(segments)
         self._arm_idle_unload()
         conf, ns = confidence_of(segs)
